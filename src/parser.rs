@@ -1,30 +1,17 @@
-use crate::Grammar;
 use crate::ast::*;
 use crate::lexer::{Token, lexer};
 use crate::location::{Position, Span};
-use crate::result::{GrammarError, LexerError, ParseError, ParseResult};
+use crate::result::{LexerError, ParseError, ParseResult};
 
-/// Parse W3C EBNF source text into a validated [`Grammar`].
+/// Parse W3C EBNF source text into production rules.
 ///
 /// The input is a sequence of rules of the form `name ::= expression`, with
 /// optional whitespace and `/* ... */` comments between tokens.
 ///
-/// After parsing, the rules are checked with the same validation as
-/// [`Grammar::new`].
-///
 /// # Errors
 ///
-/// Returns [`GrammarError::Parse`] if the input isn't valid W3C EBNF syntax,
-/// or another [`GrammarError`] variant if the rules fail validation (for example,
-/// an undefined symbol or a rule that can match the empty string).
-///
-/// # Example
-///
-/// ```
-/// let grammar = w3c_ebnf::parse(r#"greeting ::= "hello" | "hi""#).unwrap();
-/// assert_eq!(grammar.rules()[0].name, "greeting");
-/// ```
-pub fn parse(input: &str) -> Result<Grammar, GrammarError> {
+/// Returns a [`ParseError`] if the input isn't valid W3C EBNF syntax.
+pub(crate) fn parse(input: &str) -> ParseResult<Vec<Rule>> {
     let mut parser = Parser::new(input);
     let mut rules = Vec::new();
 
@@ -33,14 +20,7 @@ pub fn parse(input: &str) -> Result<Grammar, GrammarError> {
         rules.push(rule);
     }
 
-    if rules.is_empty() {
-        let eof = Position::new(input.len());
-        return Err(GrammarError::EmptyGrammar {
-            span: Span::new(Position::default(), eof),
-        });
-    }
-
-    Grammar::new(rules)
+    Ok(rules)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -352,28 +332,32 @@ impl<'a> Parser<'a> {
 mod tests {
     use super::*;
 
+    fn parse(input: &str) -> ParseResult<Vec<Rule>> {
+        super::parse(input)
+    }
+
     #[test]
     fn simple_rule() {
-        let grammar = parse(r#"Foo ::= "bar""#).unwrap();
-        assert_eq!(grammar.rules().len(), 1);
-        assert_eq!(grammar.rules()[0].name, "Foo");
+        let rules = parse(r#"Foo ::= "bar""#).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "Foo");
         assert!(matches!(
-            &grammar.rules()[0].expression,
+            &rules[0].expression,
             Expression::StringLiteral { value, .. } if value == "bar"
         ));
-        assert_eq!(grammar.rules()[0].name_span.start, Position::new(0));
-        assert_eq!(grammar.rules()[0].name_span.end, Position::new(3));
+        assert_eq!(rules[0].name_span.start, Position::new(0));
+        assert_eq!(rules[0].name_span.end, Position::new(3));
         assert_eq!(
-            grammar.rules()[0].expression.span(),
+            rules[0].expression.span(),
             Span::new(Position::new(8), Position::new(13))
         );
     }
 
     #[test]
     fn alternation() {
-        let grammar = parse(r#"Foo ::= "a" | "b""#).unwrap();
-        assert_eq!(grammar.rules()[0].name, "Foo");
-        match &grammar.rules()[0].expression {
+        let rules = parse(r#"Foo ::= "a" | "b""#).unwrap();
+        assert_eq!(rules[0].name, "Foo");
+        match &rules[0].expression {
             Expression::Alt {
                 alternatives, span, ..
             } => {
@@ -386,9 +370,9 @@ mod tests {
 
     #[test]
     fn repetition() {
-        let grammar = parse(r#"Foo ::= "a"+ "#).unwrap();
-        assert_eq!(grammar.rules()[0].name, "Foo");
-        match &grammar.rules()[0].expression {
+        let rules = parse(r#"Foo ::= "a"+ "#).unwrap();
+        assert_eq!(rules[0].name, "Foo");
+        match &rules[0].expression {
             Expression::Plus { inner, span } => {
                 assert!(
                     matches!(inner.as_ref(), Expression::StringLiteral { value, .. } if value == "a")
@@ -401,9 +385,9 @@ mod tests {
 
     #[test]
     fn char_class() {
-        let grammar = parse(r#"Foo ::= [a-zA-Z]"#).unwrap();
-        assert_eq!(grammar.rules()[0].name, "Foo");
-        match &grammar.rules()[0].expression {
+        let rules = parse(r#"Foo ::= [a-zA-Z]"#).unwrap();
+        assert_eq!(rules[0].name, "Foo");
+        match &rules[0].expression {
             Expression::CharClass { class, .. } => {
                 assert!(!class.negated);
                 assert_eq!(class.items.len(), 2);
@@ -415,8 +399,8 @@ mod tests {
     #[test]
     fn grouping() {
         let input = r#"Foo ::= ("a" | "b")+"#;
-        let grammar = parse(input).unwrap();
-        match &grammar.rules()[0].expression {
+        let rules = parse(input).unwrap();
+        match &rules[0].expression {
             Expression::Plus { inner, span } => {
                 assert_eq!(
                     *span,
@@ -446,9 +430,9 @@ mod tests {
             Bar ::= "a"
             Baz ::= "b"
         "#;
-        let grammar = parse(input).unwrap();
-        assert_eq!(grammar.rules()[0].name, "foo");
-        match &grammar.rules()[0].expression {
+        let rules = parse(input).unwrap();
+        assert_eq!(rules[0].name, "foo");
+        match &rules[0].expression {
             Expression::Concat { expressions, .. } => {
                 assert_eq!(expressions.len(), 2);
                 assert!(
@@ -465,7 +449,7 @@ mod tests {
                     )
                 );
                 assert_eq!(
-                    grammar.rules()[0].expression.span(),
+                    rules[0].expression.span(),
                     Span::new(
                         Position::new(input.find("Bar").unwrap()),
                         Position::new(input.find("Baz").unwrap() + "Baz".len()),
@@ -481,8 +465,8 @@ mod tests {
         let input = r#"foo ::= Name "x" 'y' #x20 [a-z]
             Name ::= "n"
         "#;
-        let grammar = parse(input).unwrap();
-        let Expression::Concat { expressions, .. } = &grammar.rules()[0].expression else {
+        let rules = parse(input).unwrap();
+        let Expression::Concat { expressions, .. } = &rules[0].expression else {
             panic!("Expected concatenation");
         };
         let expected_span = |token: &str| {
@@ -501,33 +485,39 @@ mod tests {
 
     #[test]
     fn char_code() {
-        let grammar = parse(r#"Foo ::= #x20"#).unwrap();
-        assert_eq!(grammar.rules()[0].name, "Foo");
+        let rules = parse(r#"Foo ::= #x20"#).unwrap();
+        assert_eq!(rules[0].name, "Foo");
         assert!(matches!(
-            &grammar.rules()[0].expression,
+            &rules[0].expression,
             Expression::CharCode { code: ' ', .. }
         ));
     }
 
     #[test]
     fn multiple_rules() {
-        let grammar = parse(
+        let rules = parse(
             r#"
             Foo ::= "hello" | 'world'
             bar ::= Foo+
         "#,
         )
         .unwrap();
-        assert_eq!(grammar.rules().len(), 2);
-        assert_eq!(grammar.rules()[0].name, "Foo");
-        assert_eq!(grammar.rules()[1].name, "bar");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].name, "Foo");
+        assert_eq!(rules[1].name, "bar");
+    }
+
+    #[test]
+    fn parsing_does_not_apply_grammar_validation() {
+        assert_eq!(parse("foo ::= Missing").unwrap().len(), 1);
+        assert!(parse("").unwrap().is_empty());
     }
 
     #[test]
     fn comment_in_input() {
-        let grammar = parse(r#"/* comment */ foo ::= "bar""#).unwrap();
-        assert_eq!(grammar.rules().len(), 1);
-        assert_eq!(grammar.rules()[0].name, "foo");
+        let rules = parse(r#"/* comment */ foo ::= "bar""#).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "foo");
     }
 
     #[test]
@@ -543,7 +533,7 @@ mod tests {
 
         for (source, expected) in cases {
             match parse(source) {
-                Err(GrammarError::Parse(error)) => assert_eq!(error.message(), expected),
+                Err(error) => assert_eq!(error.message(), expected),
                 other => panic!("Expected parse error, got {:?}", other),
             }
         }
@@ -552,9 +542,9 @@ mod tests {
     #[test]
     fn subtraction() {
         // Subtraction in a lexer rule (upper-case name) is allowed
-        let grammar = parse(r#"Foo ::= [a-z] - [aeiou]"#).unwrap();
-        assert_eq!(grammar.rules()[0].name, "Foo");
-        match &grammar.rules()[0].expression {
+        let rules = parse(r#"Foo ::= [a-z] - [aeiou]"#).unwrap();
+        assert_eq!(rules[0].name, "Foo");
+        match &rules[0].expression {
             Expression::Sub {
                 left,
                 right,
@@ -582,11 +572,11 @@ mod tests {
     #[test]
     fn nested_subtractions_keep_their_operator_positions() {
         let input = "Foo ::= ([a-z] - [b]) - 'c'";
-        let grammar = parse(input).unwrap();
+        let rules = parse(input).unwrap();
         let outer_position = input.rmatch_indices(" - ").next().unwrap().0 + 1;
         let inner_position = input.match_indices(" - ").next().unwrap().0 + 1;
 
-        match &grammar.rules()[0].expression {
+        match &rules[0].expression {
             Expression::Sub {
                 left,
                 operator_span,
@@ -618,7 +608,7 @@ mod tests {
         // #xD800 is a Unicode surrogate, not a valid scalar value
         let result = parse(r#"Foo ::= #xD800"#);
         match result {
-            Err(GrammarError::Parse(e)) => {
+            Err(e) => {
                 assert_eq!(e.message(), "Invalid character code: #xD800")
             }
             other => panic!("Expected parse error, got {:?}", other),
@@ -630,7 +620,7 @@ mod tests {
         // #x1FFFFFFFF exceeds u32::MAX
         let result = parse(r#"Foo ::= #x1FFFFFFFF"#);
         match result {
-            Err(GrammarError::Parse(e)) => {
+            Err(e) => {
                 assert_eq!(e.message(), "Invalid character code: #x1FFFFFFFF")
             }
             other => panic!("Expected parse error, got {:?}", other),
@@ -642,7 +632,7 @@ mod tests {
         // #x110000 exceeds the maximum Unicode code point U+10FFFF
         let result = parse(r#"Foo ::= #x110000"#);
         match result {
-            Err(GrammarError::Parse(e)) => {
+            Err(e) => {
                 assert_eq!(e.message(), "Invalid character code: #x110000")
             }
             other => panic!("Expected parse error, got {:?}", other),
@@ -654,7 +644,7 @@ mod tests {
         // [z-a] — plain range where end < start
         let result = parse(r#"Foo ::= [z-a]"#);
         match result {
-            Err(GrammarError::Parse(e)) => {
+            Err(e) => {
                 assert_eq!(e.message(), "Invalid character range: [z-a]")
             }
             other => panic!("Expected parse error, got {:?}", other),
@@ -666,7 +656,7 @@ mod tests {
         // [#x7A-#x61] — hex range where end < start ('z'-'a')
         let result = parse(r#"Foo ::= [#x7A-#x61]"#);
         match result {
-            Err(GrammarError::Parse(e)) => {
+            Err(e) => {
                 assert_eq!(e.message(), "Invalid character range: [#x7A-#x61]")
             }
             other => panic!("Expected parse error, got {:?}", other),
@@ -678,7 +668,7 @@ mod tests {
         // A form feed inside a string literal
         let result = parse("Foo ::= \"a\x0Cb\"");
         match result {
-            Err(GrammarError::Parse(e)) => assert_eq!(
+            Err(e) => assert_eq!(
                 e.message(),
                 "Invalid character U+000C (use a hex code like #xC instead)"
             ),

@@ -6,774 +6,86 @@
 //! # Example
 //!
 //! ```
-//! use w3c_ebnf::parse;
+//! use w3c_ebnf::{parse, Checks};
 //!
 //! let ebnf = r#"
 //!     foo ::= "hello" | 'world'
 //!     bar ::= foo+
 //! "#;
 //!
-//! let grammar = parse(ebnf).expect("failed to parse grammar");
+//! let grammar = parse(ebnf, Checks::ALL).expect("failed to parse grammar");
 //! assert_eq!(grammar.rules().len(), 2);
 //! ```
 
 #![warn(missing_docs)]
 
-use std::collections::HashSet;
-
 pub use ast::*;
+pub use grammar::{Checks, Grammar};
 pub use location::{Position, Span};
-pub use parser::parse;
 pub use result::{GrammarError, ParseError};
 
 mod ast;
+mod grammar;
 mod lexer;
 mod location;
 mod parser;
 mod result;
 
-/// Represents a grammar consisting of W3C EBNF production rules.
+/// Parse W3C EBNF source text and validate the resulting grammar.
 ///
-/// A `Grammar` can only be created through [`Grammar::new`] or [`parse`],
-/// so its rules have always passed validation.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Grammar {
-    rules: Vec<Rule>,
+/// The `checks` value selects additional validations. Empty-grammar and
+/// duplicate-rule checks always run. Use [`parse_with_basic_checks`] when only
+/// those basic checks are needed.
+///
+/// # Errors
+///
+/// Returns [`GrammarError::ParseError`] if the input isn't valid W3C EBNF syntax, or
+/// another [`GrammarError`] variant if the grammar fails validation.
+pub fn parse(input: &str, checks: Checks) -> Result<Grammar, GrammarError> {
+    let rules = parser::parse(input)?;
+    Grammar::new(rules, checks).map_err(|error| match error {
+        GrammarError::EmptyGrammar { .. } => GrammarError::EmptyGrammar {
+            span: Span::new(Position::default(), Position::new(input.len())),
+        },
+        error => error,
+    })
 }
 
-impl Grammar {
-    /// Create a new `Grammar` from production rules.
-    ///
-    /// Validates that:
-    /// * There is at least one rule
-    /// * All rule names are unique
-    /// * All symbol references point to defined rules
-    /// * Lexer rules do not reference parser rules
-    /// * The subtraction operator is used only in lexer rules
-    /// * No rules can derive the empty string (nullable rules)
-    /// * No rules are unproductive (infinite recursion without terminals)
-    pub fn new(rules: Vec<Rule>) -> Result<Self, GrammarError> {
-        if rules.is_empty() {
-            return Err(GrammarError::EmptyGrammar {
-                span: Span::default(),
-            });
-        }
-        let defined = Self::check_duplicates(&rules)?;
-        Self::check_undefined_symbols(&rules, &defined)?;
-        Self::check_no_parser_refs_in_lexer_rules(&rules)?;
-        Self::check_no_subtraction_in_parser_rules(&rules)?;
-        Self::check_nullable_rules(&rules)?;
-        Self::check_unproductive_rules(&rules)?;
-        Ok(Self { rules })
-    }
-
-    /// The grammar's production rules, in the order they were defined.
-    pub fn rules(&self) -> &[Rule] {
-        &self.rules
-    }
-
-    fn check_duplicates(rules: &[Rule]) -> Result<HashSet<String>, GrammarError> {
-        let mut defined = HashSet::new();
-        for rule in rules {
-            if !defined.insert(rule.name.clone()) {
-                return Err(GrammarError::DuplicateRule {
-                    name: rule.name.clone(),
-                    span: rule.name_span,
-                });
-            }
-        }
-        Ok(defined)
-    }
-
-    fn check_undefined_symbols(
-        rules: &[Rule],
-        defined: &HashSet<String>,
-    ) -> Result<(), GrammarError> {
-        for rule in rules {
-            for (symbol, span) in rule.expression.collect_symbols_with_spans() {
-                if !defined.contains(symbol) {
-                    return Err(GrammarError::UndefinedSymbol {
-                        name: symbol.to_string(),
-                        span,
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn check_no_parser_refs_in_lexer_rules(rules: &[Rule]) -> Result<(), GrammarError> {
-        for rule in rules {
-            if !rule.is_lexer_rule() {
-                continue;
-            }
-            for (symbol, span) in rule.expression.collect_symbols_with_spans() {
-                if !Rule::is_lexer_name(symbol) {
-                    return Err(GrammarError::LexerRuleReferencesParserRule {
-                        lexer_rule: rule.name.clone(),
-                        parser_rule: symbol.to_string(),
-                        span,
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn check_no_subtraction_in_parser_rules(rules: &[Rule]) -> Result<(), GrammarError> {
-        for rule in rules {
-            if rule.is_lexer_rule() {
-                continue;
-            }
-            if let Some(span) = Self::find_first_subtraction_span(&rule.expression) {
-                return Err(GrammarError::SubtractionInParserRule {
-                    rule: rule.name.clone(),
-                    span,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn find_first_subtraction_span(expression: &Expression) -> Option<Span> {
-        fn min_span(a: Option<Span>, b: Option<Span>) -> Option<Span> {
-            match (a, b) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (Some(span), None) | (None, Some(span)) => Some(span),
-                (None, None) => None,
-            }
-        }
-
-        match expression {
-            Expression::Sub {
-                left,
-                right,
-                operator_span,
-                ..
-            } => {
-                let child_span = min_span(
-                    Self::find_first_subtraction_span(left),
-                    Self::find_first_subtraction_span(right),
-                );
-                min_span(Some(*operator_span), child_span)
-            }
-            Expression::Alt { alternatives, .. } => alternatives
-                .iter()
-                .filter_map(Self::find_first_subtraction_span)
-                .min(),
-            Expression::Concat { expressions, .. } => expressions
-                .iter()
-                .filter_map(Self::find_first_subtraction_span)
-                .min(),
-            Expression::Opt { inner, .. }
-            | Expression::Star { inner, .. }
-            | Expression::Plus { inner, .. } => Self::find_first_subtraction_span(inner),
-            Expression::Symbol { .. }
-            | Expression::StringLiteral { .. }
-            | Expression::CharClass { .. }
-            | Expression::CharCode { .. } => None,
-        }
-    }
-
-    fn check_nullable_rules(rules: &[Rule]) -> Result<(), GrammarError> {
-        let nullable = Self::fixed_point(rules, |expr, known| expr.is_nullable(known));
-        for rule in rules {
-            if nullable.contains(rule.name.as_str()) {
-                return Err(GrammarError::NullableRule {
-                    rule: rule.name.clone(),
-                    span: rule.name_span,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn check_unproductive_rules(rules: &[Rule]) -> Result<(), GrammarError> {
-        let productive = Self::fixed_point(rules, |expr, known| expr.is_productive(known));
-        for rule in rules {
-            if !productive.contains(rule.name.as_str()) {
-                return Err(GrammarError::UnproductiveRule {
-                    rule: rule.name.clone(),
-                    span: rule.name_span,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// Iteratively compute a property over grammar rules until a fixed point is reached.
-    ///
-    /// `predicate` determines whether a rule belongs in the known set.
-    fn fixed_point(
-        rules: &[Rule],
-        predicate: fn(&Expression, &HashSet<String>) -> bool,
-    ) -> HashSet<String> {
-        let mut known = HashSet::new();
-        loop {
-            let mut changed = false;
-            for rule in rules {
-                if known.contains(rule.name.as_str()) {
-                    continue;
-                }
-                if predicate(&rule.expression, &known) {
-                    known.insert(rule.name.clone());
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        known
-    }
+/// Parse W3C EBNF source text using only basic validation checks.
+///
+/// This checks that the grammar is not empty and has no duplicate rule names.
+///
+/// # Errors
+///
+/// Returns [`GrammarError::ParseError`] if the input isn't valid W3C EBNF syntax,
+/// [`GrammarError::EmptyGrammar`] if the grammar is empty, or
+/// [`GrammarError::DuplicateRule`] if the grammar has duplicate rule names.
+pub fn parse_with_basic_checks(input: &str) -> Result<Grammar, GrammarError> {
+    parse(input, Checks::BASIC)
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{GrammarError, Position, parse};
+    use super::*;
 
-    mod duplicates {
-        use super::*;
-
-        #[test]
-        fn duplicate_rule_name() {
-            let result = parse(
-                r#"foo ::= "a"
-                foo ::= "b"
-            "#,
-            );
-            match result {
-                Err(GrammarError::DuplicateRule { name, .. }) => {
-                    assert_eq!(name, "foo")
-                }
-                other => panic!("Expected duplicate rule error, got {:?}", other),
-            }
-        }
+    #[test]
+    fn parse_with_basic_checks_skips_optional_checks() {
+        assert!(parse_with_basic_checks("foo ::= Missing").is_ok());
+        assert!(parse_with_basic_checks("Foo ::= bar\nbar ::= \"a\"").is_ok());
+        assert!(parse_with_basic_checks("foo ::= [a-z] - \"a\"").is_ok());
     }
 
-    mod undefined_symbols {
-        use super::*;
-
-        #[test]
-        fn undefined_symbol() {
-            let result = parse(r#"foo ::= Bar"#);
-            match result {
-                Err(GrammarError::UndefinedSymbol { name, .. }) => {
-                    assert_eq!(name, "Bar")
-                }
-                other => panic!("Expected undefined symbol error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn undefined_symbol_in_alternation() {
-            let result = parse(r#"foo ::= "a" | Undefined"#);
-            match result {
-                Err(GrammarError::UndefinedSymbol { name, .. }) => {
-                    assert_eq!(name, "Undefined")
-                }
-                other => panic!("Expected undefined symbol error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn undefined_symbol_in_concatenation() {
-            let result = parse(r#"foo ::= "a" Missing "b""#);
-            match result {
-                Err(GrammarError::UndefinedSymbol { name, .. }) => {
-                    assert_eq!(name, "Missing")
-                }
-                other => panic!("Expected undefined symbol error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn undefined_symbol_in_repetition() {
-            let result = parse(r#"foo ::= Gone+"#);
-            match result {
-                Err(GrammarError::UndefinedSymbol { name, .. }) => {
-                    assert_eq!(name, "Gone")
-                }
-                other => panic!("Expected undefined symbol error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn defined_symbol_is_ok() {
-            let result = parse(
-                r#"foo ::= Bar
-                Bar ::= "a"
-            "#,
-            );
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-    }
-
-    mod lexer_parser_refs {
-        use super::*;
-
-        #[test]
-        fn lexer_rule_references_parser_rule() {
-            let result = parse(
-                r#"Foo ::= bar
-                bar ::= "a"
-            "#,
-            );
-            match result {
-                Err(GrammarError::LexerRuleReferencesParserRule {
-                    lexer_rule,
-                    parser_rule,
-                    ..
-                }) => {
-                    assert_eq!(lexer_rule, "Foo");
-                    assert_eq!(parser_rule, "bar");
-                }
-                other => panic!(
-                    "Expected LexerRuleReferencesParserRule error, got {:?}",
-                    other
-                ),
-            }
-        }
-
-        #[test]
-        fn parser_rule_references_lexer_rule() {
-            let result = parse(
-                r#"foo ::= Bar
-                Bar ::= "a"
-            "#,
-            );
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-
-        #[test]
-        fn lexer_rule_references_only_lexer_rules() {
-            let result = parse(
-                r#"Foo ::= Bar Baz
-                Bar ::= "a"
-                Baz ::= "b"
-            "#,
-            );
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-    }
-
-    mod subtraction {
-        use super::*;
-
-        #[test]
-        fn subtraction_in_parser_rule() {
-            let result = parse(r#"foo ::= [a-z] - [aeiou]"#);
-            match result {
-                Err(GrammarError::SubtractionInParserRule { rule, .. }) => {
-                    assert_eq!(rule, "foo");
-                }
-                other => panic!("Expected SubtractionInParserRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn subtraction_in_lexer_rule() {
-            let result = parse(r#"Foo ::= [a-z] - [aeiou]"#);
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-
-        #[test]
-        fn subtraction_nested_in_parser_rule() {
-            let result = parse(r#"foo ::= ([a-z] - [aeiou])+"#);
-            match result {
-                Err(GrammarError::SubtractionInParserRule { rule, .. }) => {
-                    assert_eq!(rule, "foo");
-                }
-                other => panic!("Expected SubtractionInParserRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn subtraction_in_alternation_of_parser_rule() {
-            let result = parse(r#"foo ::= "a" | ([b-z] - [m-z])"#);
-            match result {
-                Err(GrammarError::SubtractionInParserRule { rule, .. }) => {
-                    assert_eq!(rule, "foo");
-                }
-                other => panic!("Expected SubtractionInParserRule error, got {:?}", other),
-            }
-        }
-    }
-
-    mod nullable_rules {
-        use super::*;
-
-        #[test]
-        fn nullable_rule_optional() {
-            let result = parse(
-                r#"Foo ::= Bar?
-                Bar ::= "a"?
-            "#,
-            );
-            match result {
-                Err(GrammarError::NullableRule { rule, .. }) => {
-                    assert_eq!(rule, "Foo");
-                }
-                other => panic!("Expected NullableRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn nullable_rule_star() {
-            let result = parse(r#"Foo ::= "a"*"#);
-            match result {
-                Err(GrammarError::NullableRule { rule, .. }) => {
-                    assert_eq!(rule, "Foo");
-                }
-                other => panic!("Expected NullableRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn nullable_rule_empty_string() {
-            let result = parse(r#"Foo ::= """#);
-            match result {
-                Err(GrammarError::NullableRule { rule, .. }) => {
-                    assert_eq!(rule, "Foo");
-                }
-                other => panic!("Expected NullableRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn nullable_rule_concatenation() {
-            let result = parse(
-                r#"Foo ::= Bar Baz
-                Bar ::= "a"?
-                Baz ::= "b"?
-            "#,
-            );
-            match result {
-                Err(GrammarError::NullableRule { rule, .. }) => {
-                    assert_eq!(rule, "Foo");
-                }
-                other => panic!("Expected NullableRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn non_nullable_rule_plus() {
-            let result = parse(r#"Foo ::= "a"+"#);
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-
-        #[test]
-        fn non_nullable_rule_literal() {
-            let result = parse(r#"Foo ::= "a""#);
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-
-        #[test]
-        fn non_nullable_subtraction_removes_empty_string() {
-            // [a-z]* matches "", but "" is subtracted away
-            let result = parse(r#"Foo ::= [a-z]* - """#);
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-
-        #[test]
-        fn non_nullable_subtraction_of_optional() {
-            // Both sides match "", so the difference doesn't
-            let result = parse(r#"Foo ::= [a-z]* - "x"?"#);
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-
-        #[test]
-        fn nullable_subtraction() {
-            // [a-z]* matches "" and [0-9] doesn't, so the difference does
-            let result = parse(r#"Foo ::= [a-z]* - [0-9]"#);
-            match result {
-                Err(GrammarError::NullableRule { rule, .. }) => {
-                    assert_eq!(rule, "Foo");
-                }
-                other => panic!("Expected NullableRule error, got {:?}", other),
-            }
-        }
-    }
-
-    mod empty_grammar {
-        use super::*;
-        use crate::{Grammar, Position, Span};
-
-        #[test]
-        fn empty_input() {
-            assert_eq!(
-                parse("").err(),
-                Some(GrammarError::EmptyGrammar {
-                    span: Span::default(),
-                })
-            );
-        }
-
-        #[test]
-        fn only_whitespace_and_comments() {
-            assert_eq!(
-                parse("  /* no rules here */\n").err(),
-                Some(GrammarError::EmptyGrammar {
-                    span: Span::new(Position::new(0), Position::new(22)),
-                })
-            );
-        }
-
-        #[test]
-        fn grammar_new_with_no_rules() {
-            assert_eq!(
-                Grammar::new(vec![]).err(),
-                Some(GrammarError::EmptyGrammar {
-                    span: Span::default(),
-                })
-            );
-        }
-    }
-
-    mod unproductive_rules {
-        use super::*;
-
-        #[test]
-        fn unproductive_rule_self_recursion() {
-            let result = parse(r#"foo ::= foo"#);
-            match result {
-                Err(GrammarError::UnproductiveRule { rule, .. }) => {
-                    assert_eq!(rule, "foo");
-                }
-                other => panic!("Expected UnproductiveRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn unproductive_rule_mutual_recursion() {
-            let result = parse(
-                r#"foo ::= bar
-                bar ::= foo
-            "#,
-            );
-            match result {
-                Err(GrammarError::UnproductiveRule { rule, .. }) => {
-                    assert_eq!(rule, "foo");
-                }
-                other => panic!("Expected UnproductiveRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn productive_rule_with_base_case() {
-            let result = parse(r#"foo ::= "a" | foo "b""#);
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-
-        #[test]
-        fn productive_rule_simple() {
-            let result = parse(r#"foo ::= "hello""#);
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-
-        #[test]
-        fn unproductive_rule_concatenation_with_recursion() {
-            // Every expansion of `foo` contains another `foo`, so it never terminates,
-            // even though the concatenation also contains a terminal.
-            let result = parse(r#"foo ::= "a" foo"#);
-            match result {
-                Err(GrammarError::UnproductiveRule { rule, .. }) => {
-                    assert_eq!(rule, "foo");
-                }
-                other => panic!("Expected UnproductiveRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn productive_rule_concatenation() {
-            let result = parse(
-                r#"foo ::= "a" bar
-                bar ::= "b"
-            "#,
-            );
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-
-        #[test]
-        fn unproductive_rule_plus_with_recursion() {
-            // `foo+` needs at least one `foo`, which is itself unproductive.
-            let result = parse(r#"foo ::= foo+"#);
-            match result {
-                Err(GrammarError::UnproductiveRule { rule, .. }) => {
-                    assert_eq!(rule, "foo");
-                }
-                other => panic!("Expected UnproductiveRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn unproductive_rule_subtraction_with_recursion() {
-            // `A - B` only produces strings that `A` produces, so a productive
-            // right-hand side doesn't make the rule productive.
-            let result = parse(r#"Foo ::= Foo - "a""#);
-            match result {
-                Err(GrammarError::UnproductiveRule { rule, .. }) => {
-                    assert_eq!(rule, "Foo");
-                }
-                other => panic!("Expected UnproductiveRule error, got {:?}", other),
-            }
-        }
-
-        #[test]
-        fn productive_rule_subtraction() {
-            let result = parse(
-                r#"Foo ::= Bar - "x"
-                Bar ::= [a-z]
-            "#,
-            );
-            assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
-        }
-    }
-
-    mod error_positions {
-        use super::*;
-        use crate::Span;
-
-        #[test]
-        fn undefined_symbol_points_to_reference() {
-            let input = "foo ::= Missing";
-            let error = parse(input).unwrap_err();
-            let offset = input.find("Missing").unwrap();
-            assert_eq!(
-                error.span(),
-                Span::new(
-                    Position::new(offset),
-                    Position::new(offset + "Missing".len())
-                )
-            );
-            assert_eq!(
-                error.format_with_source(input),
-                "Undefined symbol: Missing at 1:9"
-            );
-        }
-
-        #[test]
-        fn lexer_reference_points_to_reference() {
-            let input = "Foo ::= bar\nbar ::= \"a\"";
-            let error = parse(input).unwrap_err();
-            let offset = input.find("bar").unwrap();
-            assert_eq!(
-                error.span(),
-                Span::new(Position::new(offset), Position::new(offset + "bar".len()))
-            );
-        }
-
-        #[test]
-        fn duplicate_rule_points_to_second_definition() {
-            let input = "foo ::= \"a\"\nfoo ::= \"b\"";
-            let error = parse(input).unwrap_err();
-            let offset = input.rfind("foo").unwrap();
-            assert_eq!(
-                error.span(),
-                Span::new(Position::new(offset), Position::new(offset + "foo".len()))
-            );
-        }
-
-        #[test]
-        fn subtraction_error_points_to_lexically_first_operator() {
-            let input = "foo ::= ([a-z] - [b]) - 'c'";
-            let error = parse(input).unwrap_err();
-            let offset = input.match_indices(" - ").next().unwrap().0 + 1;
-            assert_eq!(
-                error.span(),
-                Span::new(Position::new(offset), Position::new(offset + 1))
-            );
-        }
-
-        #[test]
-        fn nullable_and_unproductive_errors_point_to_rule_names() {
-            let nullable = "foo ::= \"a\"?";
-            assert_eq!(
-                parse(nullable).unwrap_err().span(),
-                Span::new(Position::new(0), Position::new(3))
-            );
-
-            let unproductive = "foo ::= foo";
-            assert_eq!(
-                parse(unproductive).unwrap_err().span(),
-                Span::new(Position::new(0), Position::new(3))
-            );
-        }
-
-        #[test]
-        fn parse_errors_point_to_unexpected_token() {
-            let input = "foo ::= )";
-            let error = parse(input).unwrap_err();
-            assert_eq!(error.span(), Span::new(Position::new(8), Position::new(9)));
-            assert_eq!(
-                error.format_with_source(input),
-                "Parse error at 1:9: Expected a name, string literal, character code, character class, or parenthesized expression, got ')'"
-            );
-        }
-
-        #[test]
-        fn lexer_errors_point_to_invalid_character() {
-            let input = "foo ::= \"x\x0C\"";
-            let error = parse(input).unwrap_err();
-            assert_eq!(
-                error.span(),
-                Span::new(Position::new(10), Position::new(11))
-            );
-        }
-
-        #[test]
-        fn source_formatting_handles_unicode_and_crlf() {
-            let input = "foo ::= \"💙\" Missing";
-            let error = parse(input).unwrap_err();
-            let span = error.span();
-            assert_eq!(span.start.offset, input.find("Missing").unwrap());
-            assert_eq!(span.end.offset - span.start.offset, "Missing".len());
-            assert_eq!(span.start.line_column(input), (1, 13));
-
-            let input = "foo ::= \"a\"\r\nbar ::= Missing";
-            let error = parse(input).unwrap_err();
-            let span = error.span();
-            assert_eq!(span.start.line_column(input), (2, 9));
-            assert_eq!(span.end.offset - span.start.offset, "Missing".len());
-        }
-    }
-
-    mod readme_grammar {
-        use super::*;
-
-        #[test]
-        fn readme_meta_grammar_parses() {
-            let readme = std::fs::read_to_string("README.md").expect("README.md should exist");
-            let grammar_text = extract_grammar_from_readme(&readme);
-            let grammar = parse(&grammar_text);
-            assert!(grammar.is_ok(), "README grammar should parse and validate");
-        }
-
-        fn extract_grammar_from_readme(readme: &str) -> String {
-            use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-
-            let parser = Parser::new_ext(readme, Options::all());
-            let mut in_grammar_block = false;
-            let mut grammar = String::new();
-
-            for event in parser {
-                match event {
-                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) => {
-                        if lang.as_ref() == "ebnf" {
-                            in_grammar_block = true;
-                        }
-                    }
-                    Event::End(TagEnd::CodeBlock) => {
-                        in_grammar_block = false;
-                    }
-                    Event::Text(text) if in_grammar_block => {
-                        grammar.push_str(&text);
-                    }
-                    _ => {}
-                }
-            }
-
-            grammar
-        }
+    #[test]
+    fn empty_grammar_error_span_covers_source() {
+        let input = "  /* no rules here */\n";
+        let error = parse_with_basic_checks(input).unwrap_err();
+        assert_eq!(
+            error.span(),
+            Span::new(Position::new(0), Position::new(input.len()))
+        );
+        assert_eq!(
+            parse("", Checks::BASIC).unwrap_err().span(),
+            Span::default()
+        );
     }
 }

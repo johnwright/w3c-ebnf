@@ -68,16 +68,25 @@ Char              ::= #x9 | #xA | #xD
 ## Usage
 
 ```rust
-use w3c_ebnf::parse;
+use w3c_ebnf::{parse, Checks};
 
 let ebnf = r#"
     foo ::= "hello" | 'world'
     bar ::= foo+
 "#;
 
-let result = parse(ebnf);
-// Returns a parsed representation of the grammar rules
+let grammar = parse(ebnf, Checks::ALL).expect("invalid grammar");
+assert_eq!(grammar.rules().len(), 2);
 ```
+
+`parse` parses the source into rules, then creates a validated `Grammar` using
+the selected checks. Empty-grammar and duplicate-rule checks always run. Use
+`Checks::BASIC` to apply only those checks, or combine additional checks with
+`|`, for example:
+`parse(ebnf, Checks::DEFINED_SYMBOLS | Checks::NON_NULLABLE_RULES)`. The
+`parse_with_basic_checks(ebnf)` convenience method applies only the basic
+checks. The same validation options are available through
+`Grammar::new(rules, checks)` and `Grammar::new_with_basic_checks(rules)`.
 
 ## License
 

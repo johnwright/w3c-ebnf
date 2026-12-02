@@ -98,8 +98,8 @@ pub(crate) type ParseResult<T> = Result<T, ParseError>;
 /// Errors produced when validating a `Grammar`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GrammarError {
-    /// A parse error occurred during tokenization or parsing.
-    Parse(ParseError),
+    /// A parse error occurred during tokenisation or parsing.
+    ParseError(ParseError),
 
     /// The grammar contains no rules.
     EmptyGrammar {
@@ -160,7 +160,7 @@ pub enum GrammarError {
 
 impl From<ParseError> for GrammarError {
     fn from(e: ParseError) -> Self {
-        GrammarError::Parse(e)
+        GrammarError::ParseError(e)
     }
 }
 
@@ -168,7 +168,7 @@ impl GrammarError {
     /// The source span associated with this error.
     pub fn span(&self) -> Span {
         match self {
-            GrammarError::Parse(error) => error.span(),
+            GrammarError::ParseError(error) => error.span(),
             GrammarError::EmptyGrammar { span }
             | GrammarError::DuplicateRule { span, .. }
             | GrammarError::UndefinedSymbol { span, .. }
@@ -181,7 +181,7 @@ impl GrammarError {
 
     /// Format this error with a line and column computed from `source`.
     pub fn format_with_source(&self, source: &str) -> String {
-        if let GrammarError::Parse(error) = self {
+        if let GrammarError::ParseError(error) = self {
             return error.format_with_source(source);
         }
 
@@ -192,7 +192,7 @@ impl GrammarError {
 
     fn description(&self) -> String {
         match self {
-            GrammarError::Parse(error) => format!("Parse error: {}", error.message()),
+            GrammarError::ParseError(error) => format!("Parse error: {}", error.message()),
             GrammarError::EmptyGrammar { .. } => "Grammar contains no rules".to_string(),
             GrammarError::DuplicateRule { name, .. } => {
                 format!("Duplicate rule definition: {}", name)
@@ -224,7 +224,7 @@ impl GrammarError {
 
 impl fmt::Display for GrammarError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let GrammarError::Parse(error) = self {
+        if let GrammarError::ParseError(error) = self {
             return write!(f, "{}", error);
         }
 
