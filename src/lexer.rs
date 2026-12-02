@@ -1,47 +1,6 @@
+use crate::ast::{CharClass, ClassItem};
+use crate::result::LexerError;
 use logos::Logos;
-
-/// Errors produced by the lexer callbacks.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) enum LexerError {
-    /// Character class mixes hex codes and plain characters. In a hex class,
-    /// a literal `-` or `^` counts as a plain character.
-    MixedClassItems,
-    /// Invalid Unicode scalar value.
-    InvalidCharCode(String),
-    /// Character range has end < start (e.g. `[z-a]`).
-    InvalidCharRange(String),
-    /// Character class has no items (e.g. `[]` or `[^]`).
-    EmptyCharClass(String),
-    /// A string, comment or character class contains a character outside the
-    /// README grammar's `Char` rule (e.g. a form feed or other control character).
-    InvalidChar(char),
-    /// Unrecognized character (default for unmatched input).
-    #[default]
-    Unknown,
-}
-
-/// Parsed character class data (negation flag and items).
-#[derive(Debug, Clone, PartialEq)]
-pub struct CharClass {
-    /// `true` if the class starts with `^`, so it matches any character *not* listed.
-    pub negated: bool,
-    /// The characters and ranges listed in the class, in order. Never empty.
-    pub items: Vec<ClassItem>,
-}
-
-/// An item inside a character class.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ClassItem {
-    /// A single character.
-    Char(char),
-    /// A range of characters, e.g. `a-z`.
-    Range {
-        /// The first character in the range (inclusive).
-        start: char,
-        /// The last character in the range (inclusive). Never less than `start`.
-        end: char,
-    },
-}
 
 /// Convert a `#xN` hex code (including the `#x` prefix) to a `char`.
 ///
@@ -81,8 +40,6 @@ fn check_chars(text: &str) -> Result<(), LexerError> {
         None => Ok(()),
     }
 }
-
-// ——— Inner lexer for the content inside `[ ... ]` ———
 
 /// Tokens for the mini-language inside a character class.
 #[derive(Debug, Clone, Copy, PartialEq, Logos)]
@@ -433,7 +390,11 @@ mod tests {
     fn invalid_char_in_double_quoted_string() {
         for c in INVALID_CHARS {
             let input = format!("\"a{c}b\"");
-            assert_eq!(lexer(&input).next(), Some(Err(LexerError::InvalidChar(c))), "{c:?}");
+            assert_eq!(
+                lexer(&input).next(),
+                Some(Err(LexerError::InvalidChar(c))),
+                "{c:?}"
+            );
         }
     }
 
@@ -441,7 +402,11 @@ mod tests {
     fn invalid_char_in_single_quoted_string() {
         for c in INVALID_CHARS {
             let input = format!("'a{c}b'");
-            assert_eq!(lexer(&input).next(), Some(Err(LexerError::InvalidChar(c))), "{c:?}");
+            assert_eq!(
+                lexer(&input).next(),
+                Some(Err(LexerError::InvalidChar(c))),
+                "{c:?}"
+            );
         }
     }
 
@@ -449,7 +414,11 @@ mod tests {
     fn invalid_char_in_comment() {
         for c in INVALID_CHARS {
             let input = format!("/* a{c}b */ Name");
-            assert_eq!(lexer(&input).next(), Some(Err(LexerError::InvalidChar(c))), "{c:?}");
+            assert_eq!(
+                lexer(&input).next(),
+                Some(Err(LexerError::InvalidChar(c))),
+                "{c:?}"
+            );
         }
     }
 
@@ -457,7 +426,11 @@ mod tests {
     fn invalid_char_in_char_class() {
         for c in INVALID_CHARS {
             let input = format!("[a{c}b]");
-            assert_eq!(lexer(&input).next(), Some(Err(LexerError::InvalidChar(c))), "{c:?}");
+            assert_eq!(
+                lexer(&input).next(),
+                Some(Err(LexerError::InvalidChar(c))),
+                "{c:?}"
+            );
         }
     }
 
@@ -494,7 +467,10 @@ mod tests {
         assert_eq!(
             class_items("[#x0-#x1F#x7F]"),
             vec![
-                ClassItem::Range { start: '\u{0}', end: '\u{1F}' },
+                ClassItem::Range {
+                    start: '\u{0}',
+                    end: '\u{1F}'
+                },
                 ClassItem::Char('\u{7F}'),
             ]
         );
@@ -577,7 +553,10 @@ mod tests {
         let mut lex = lexer(input);
         match lex.next() {
             Some(Err(LexerError::MixedClassItems)) => {}
-            other => panic!("Expected MixedClassItems error for {input}, got {:?}", other),
+            other => panic!(
+                "Expected MixedClassItems error for {input}, got {:?}",
+                other
+            ),
         }
     }
 
@@ -618,7 +597,10 @@ mod tests {
                 assert_eq!(
                     info.items,
                     vec![
-                        ClassItem::Range { start: 'A', end: 'Z' },
+                        ClassItem::Range {
+                            start: 'A',
+                            end: 'Z'
+                        },
                         ClassItem::Char('a'),
                     ]
                 );
@@ -811,7 +793,10 @@ mod tests {
         // [--z] — range from '-' to 'z'
         assert_eq!(
             class_items("[--z]"),
-            vec![ClassItem::Range { start: '-', end: 'z' }]
+            vec![ClassItem::Range {
+                start: '-',
+                end: 'z'
+            }]
         );
     }
 
@@ -820,7 +805,10 @@ mod tests {
         // [!--] — range from '!' to '-'
         assert_eq!(
             class_items("[!--]"),
-            vec![ClassItem::Range { start: '!', end: '-' }]
+            vec![ClassItem::Range {
+                start: '!',
+                end: '-'
+            }]
         );
     }
 
@@ -829,7 +817,10 @@ mod tests {
         // [!-^] — a non-leading '^' is a literal, so it can end a range
         assert_eq!(
             class_items("[!-^]"),
-            vec![ClassItem::Range { start: '!', end: '^' }]
+            vec![ClassItem::Range {
+                start: '!',
+                end: '^'
+            }]
         );
     }
 
@@ -839,7 +830,10 @@ mod tests {
         assert_eq!(
             class_items("[a-z-0]"),
             vec![
-                ClassItem::Range { start: 'a', end: 'z' },
+                ClassItem::Range {
+                    start: 'a',
+                    end: 'z'
+                },
                 ClassItem::Char('-'),
                 ClassItem::Char('0'),
             ]
@@ -886,7 +880,6 @@ mod tests {
             other => panic!("Expected CharClass, got {:?}", other),
         }
     }
-
 
     #[test]
     fn char_class_reversed_plain_range() {
