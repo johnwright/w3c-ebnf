@@ -163,7 +163,7 @@ impl<'a> Parser<'a> {
             Ok(token.span)
         } else {
             Err(ParseError::new(
-                format!("Expected {:?}, got {:?}", expected, token.token),
+                format!("Expected {}, got {}", expected, token.token),
                 token.span,
             ))
         }
@@ -176,7 +176,7 @@ impl<'a> Parser<'a> {
             Token::Name(n) => n,
             other => {
                 return Err(ParseError::new(
-                    format!("Expected rule name, got {:?}", other),
+                    format!("Expected rule name, got {}", other),
                     name_span,
                 ));
             }
@@ -336,7 +336,10 @@ impl<'a> Parser<'a> {
             },
             other => {
                 return Err(ParseError::new(
-                    format!("Expected factor, got {:?}", other),
+                    format!(
+                        "Expected a name, string literal, character code, character class, or parenthesized expression, got {}",
+                        other
+                    ),
                     token_span,
                 ));
             }
@@ -525,6 +528,25 @@ mod tests {
         let grammar = parse(r#"/* comment */ foo ::= "bar""#).unwrap();
         assert_eq!(grammar.rules().len(), 1);
         assert_eq!(grammar.rules()[0].name, "foo");
+    }
+
+    #[test]
+    fn syntax_errors_format_tokens_for_readability() {
+        let cases = [
+            (r#"Foo ::= ("a""#, "Expected ')', got end of input"),
+            (
+                "Foo ::= )",
+                "Expected a name, string literal, character code, character class, or parenthesized expression, got ')'",
+            ),
+            (r#") ::= "a""#, "Expected rule name, got ')'"),
+        ];
+
+        for (source, expected) in cases {
+            match parse(source) {
+                Err(GrammarError::Parse(error)) => assert_eq!(error.message(), expected),
+                other => panic!("Expected parse error, got {:?}", other),
+            }
+        }
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::ast::{CharClass, ClassItem};
 use crate::result::LexerError;
 use logos::Logos;
@@ -138,6 +140,29 @@ pub(crate) enum Token {
 
     /// End of input.
     Eof,
+}
+
+impl fmt::Display for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Whitespace => write!(f, "whitespace"),
+            Self::Comment => write!(f, "comment"),
+            Self::Name(name) => write!(f, "name {:?}", name),
+            Self::ColonColonEquals => write!(f, "'::='"),
+            Self::Pipe => write!(f, "'|'"),
+            Self::Question => write!(f, "'?'"),
+            Self::Star => write!(f, "'*'"),
+            Self::Plus => write!(f, "'+'"),
+            Self::Minus => write!(f, "'-'"),
+            Self::LParen => write!(f, "'('"),
+            Self::RParen => write!(f, "')'"),
+            Self::CharClass(_) => write!(f, "character class"),
+            Self::CharCode(code) => write!(f, "character code U+{:04X}", *code as u32),
+            Self::SingleQuoted(value) => write!(f, "string literal '{:?}'", value),
+            Self::DoubleQuoted(value) => write!(f, "string literal \"{:?}\"", value),
+            Self::Eof => write!(f, "end of input"),
+        }
+    }
 }
 
 impl Token {

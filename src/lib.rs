@@ -707,7 +707,7 @@ mod tests {
             assert_eq!(error.span(), Span::new(Position::new(8), Position::new(9)));
             assert_eq!(
                 error.format_with_source(input),
-                "Parse error at 1:9: Expected factor, got RParen"
+                "Parse error at 1:9: Expected a name, string literal, character code, character class, or parenthesized expression, got ')'"
             );
         }
 
